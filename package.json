@@ -12,7 +12,7 @@
     },
     "id": "openrouter-free-quota",
     "name": "OpenRouter Free Quota",
-    "icon": "coin",
+    "icon": "assets/openrouter.svg",
     "contributes": {
       "service": {
         "entry": "service/main.js",
