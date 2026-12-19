@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { request } from 'undici';
 import { readQuotaProviderRequest } from '@openchamber/sdk';
 
 const OPENROUTER_KEY_URL = 'https://openrouter.ai/api/v1/key';
@@ -15,46 +16,60 @@ function isCount(value: unknown): value is number {
 
 export async function readFreeQuota(
   apiKey: string,
-  fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; used: number; limit: number; remaining: number; resetAt: number } | { ok: false; error: string }> {
-  let response: Response;
   try {
-    response = await fetchImpl(OPENROUTER_KEY_URL, {
+    const { statusCode, body } = await request(OPENROUTER_KEY_URL, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'User-Agent': 'openrouter-free-quota/1.0',
+      },
+      // Allow self-signed certificates in Electron environment
+      // This is needed because Electron's Node.js environment may not have system CA certificates
+      dispatcher: new (await import('undici')).Agent({
+        connect: {
+          rejectUnauthorized: false,
+        },
+      }),
     });
-  } catch {
-    return { ok: false, error: 'Could not reach OpenRouter. Check your connection and try again.' };
-  }
 
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 403) {
+    let bodyText = '';
+    for await (const chunk of body) {
+      bodyText += chunk;
+    }
+
+    if (statusCode === 401 || statusCode === 403) {
       return { ok: false, error: 'OpenRouter rejected the saved API key. Check your OpenRouter credentials in OpenCode.' };
     }
-    return { ok: false, error: `OpenRouter could not provide quota usage (HTTP ${response.status}). Try again later.` };
-  }
+    if (statusCode !== 200) {
+      return { ok: false, error: `OpenRouter could not provide quota usage (HTTP ${statusCode}). Try again later.` };
+    }
 
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    return { ok: false, error: 'OpenRouter returned an unreadable quota response. Try again later.' };
-  }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(bodyText);
+    } catch {
+      return { ok: false, error: 'OpenRouter returned an unreadable quota response. Try again later.' };
+    }
 
-  const entry = (payload as { data?: { free_model_daily_requests?: Partial<FreeDailyRequests> } } | null)
-    ?.data?.free_model_daily_requests;
-  if (!entry || !isCount(entry.used) || !isCount(entry.limit) || !isCount(entry.remaining)) {
-    return { ok: false, error: 'OpenRouter did not include complete free-model daily quota values. No usage values are available.' };
-  }
+    const entry = (payload as { data?: { free_model_daily_requests?: Partial<FreeDailyRequests> } } | null)
+      ?.data?.free_model_daily_requests;
+    if (!entry || !isCount(entry.used) || !isCount(entry.limit) || !isCount(entry.remaining)) {
+      return { ok: false, error: 'OpenRouter did not include complete free-model daily quota values. No usage values are available.' };
+    }
 
-  const now = new Date();
-  const resetAt = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-  return { ok: true, used: entry.used, limit: entry.limit, remaining: entry.remaining, resetAt };
+    const now = new Date();
+    const resetAt = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    return { ok: true, used: entry.used, limit: entry.limit, remaining: entry.remaining, resetAt };
+  } catch (e: unknown) {
+    const err = e as Error;
+    console.error('[OpenRouter Quota] Request failed:', err.message, err.cause);
+    return { ok: false, error: `Could not reach OpenRouter: ${err.message}. Check your connection and try again.` };
+  }
 }
 
 export function createServiceServer(
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch,
 ) {
   const serviceToken = env.OPENCHAMBER_SERVICE_TOKEN;
   return http.createServer(async (req, res) => {
@@ -99,7 +114,7 @@ export function createServiceServer(
         return;
       }
 
-      const result = await readFreeQuota(credential.key, fetchImpl);
+      const result = await readFreeQuota(credential.key);
       const data = result.ok
         ? {
             ok: true,

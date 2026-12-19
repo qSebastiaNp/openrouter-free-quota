@@ -25,7 +25,8 @@
     }
   },
   "dependencies": {
-    "@openchamber/sdk": "2.7.2"
+    "@openchamber/sdk": "2.7.2",
+    "undici": "^6.19.0"
   },
   "devDependencies": {
     "@types/bun": "latest",
